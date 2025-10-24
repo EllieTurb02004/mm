@@ -1,0 +1,779 @@
+-- 移动端自动瞄准系统
+local MobileAutoAim = {
+    Enabled = true,
+    AutoAimWhenRaised = true,
+    ShowTargetIndicator = true,
+    TargetTypes = {"Barrel", "Boss"},
+    MaxDistance = 1000,
+    PredictionTime = 0.200,
+    AimSmoothness = 0.3,
+    LockOnDistance = 0,
+    LockedTarget = nil,
+    LockCooldown = 0,
+    IsGunRaised = false,
+    CurrentTarget = nil,
+    UIOffset = nil,
+    UIScale = 1, -- 新增：UI缩放比例
+    UIMinimized = false -- 新增：UI是否最小化
+}
+
+-- 初始化移动端GUI
+local function createMobileGUI()
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "MobileAutoAimUI"
+    screenGui.ResetOnSpawn = false
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    screenGui.Parent = game:GetService("CoreGui")
+
+    -- 主控制面板
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Name = "MainFrame"
+    mainFrame.Size = UDim2.new(0, 200 * MobileAutoAim.UIScale, 0, 180 * MobileAutoAim.UIScale)
+    mainFrame.Position = MobileAutoAim.UIOffset or UDim2.new(0.5, -100 * MobileAutoAim.UIScale, 0.8, -90 * MobileAutoAim.UIScale)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    mainFrame.BackgroundTransparency = 0.3
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Active = true
+    mainFrame.Selectable = true
+    mainFrame.Parent = screenGui
+
+    -- 标题栏（用于拖动和缩放）
+    local titleBar = Instance.new("Frame")
+    titleBar.Name = "TitleBar"
+    titleBar.Size = UDim2.new(1, 0, 0, 30 * MobileAutoAim.UIScale)
+    titleBar.Position = UDim2.new(0, 0, 0, 0)
+    titleBar.BackgroundTransparency = 1
+    titleBar.Active = true
+    titleBar.Selectable = true
+    titleBar.Parent = mainFrame
+
+    -- 标题和缩放按钮
+    local titleContainer = Instance.new("Frame")
+    titleContainer.Name = "TitleContainer"
+    titleContainer.Size = UDim2.new(1, 0, 1, 0)
+    titleContainer.BackgroundTransparency = 1
+    titleContainer.Parent = titleBar
+
+    local title = Instance.new("TextLabel")
+    title.Name = "Title"
+    title.Size = UDim2.new(0.7, 0, 1, 0)
+    title.Position = UDim2.new(0, 0, 0, 0)
+    title.BackgroundTransparency = 1
+    title.Text = "自动瞄准系统"
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.Font = Enum.Font.SourceSansBold
+    title.TextSize = 20 * MobileAutoAim.UIScale
+    title.Parent = titleContainer
+
+    -- 新增：缩放/最小化按钮
+    local minimizeButton = Instance.new("TextButton")
+    minimizeButton.Name = "MinimizeButton"
+    minimizeButton.Size = UDim2.new(0, 30 * MobileAutoAim.UIScale, 0, 30 * MobileAutoAim.UIScale)
+    minimizeButton.Position = UDim2.new(0.7, 0, 0, 0)
+    minimizeButton.BackgroundTransparency = 0.5
+    minimizeButton.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
+    minimizeButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minimizeButton.Text = MobileAutoAim.UIMinimized and "+" or "-"
+    minimizeButton.Font = Enum.Font.SourceSansBold
+    minimizeButton.TextSize = 20 * MobileAutoAim.UIScale
+    minimizeButton.Parent = titleContainer
+
+    -- 拖动功能
+    local dragInput, dragStart, startPos
+    local function updateInput(input)
+        local delta = input.Position - dragStart
+        mainFrame.Position = UDim2.new(
+            startPos.X.Scale, 
+            startPos.X.Offset + delta.X,
+            startPos.Y.Scale, 
+            startPos.Y.Offset + delta.Y
+        )
+        MobileAutoAim.UIOffset = mainFrame.Position
+    end
+
+    titleBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragStart = input.Position
+            startPos = mainFrame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragStart = nil
+                end
+            end)
+        end
+    end)
+
+    titleBar.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+            if dragStart then
+                updateInput(input)
+            end
+        end
+    end)
+
+    -- 内容区域
+    local contentFrame = Instance.new("Frame")
+    contentFrame.Name = "ContentFrame"
+    contentFrame.Size = UDim2.new(1, 0, 1, -30 * MobileAutoAim.UIScale)
+    contentFrame.Position = UDim2.new(0, 0, 0, 30 * MobileAutoAim.UIScale)
+    contentFrame.BackgroundTransparency = 1
+    contentFrame.Visible = not MobileAutoAim.UIMinimized
+    contentFrame.Parent = mainFrame
+
+    -- 自动瞄准开关
+    local toggleButton = Instance.new("TextButton")
+    toggleButton.Name = "ToggleButton"
+    toggleButton.Size = UDim2.new(0.9, 0, 0, 30 * MobileAutoAim.UIScale)
+    toggleButton.Position = UDim2.new(0.05, 0, 0, 5 * MobileAutoAim.UIScale)
+    toggleButton.BackgroundColor3 = Color3.fromRGB(0, 120, 0)
+    toggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    toggleButton.Text = "自动瞄准: 开启"
+    toggleButton.Font = Enum.Font.SourceSansBold
+    toggleButton.TextSize = 16 * MobileAutoAim.UIScale
+    toggleButton.Parent = contentFrame
+
+    -- 抬枪瞄准开关
+    local raiseToggle = Instance.new("TextButton")
+    raiseToggle.Name = "RaiseToggle"
+    raiseToggle.Size = UDim2.new(0.9, 0, 0, 30 * MobileAutoAim.UIScale)
+    raiseToggle.Position = UDim2.new(0.05, 0, 0, 40 * MobileAutoAim.UIScale)
+    raiseToggle.BackgroundColor3 = Color3.fromRGB(0, 120, 0)
+    raiseToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    raiseToggle.Text = "抬枪瞄准: 开启"
+    raiseToggle.Font = Enum.Font.SourceSansBold
+    raiseToggle.TextSize = 16 * MobileAutoAim.UIScale
+    raiseToggle.Parent = contentFrame
+
+    -- 目标指示器开关
+    local indicatorToggle = Instance.new("TextButton")
+    indicatorToggle.Name = "IndicatorToggle"
+    indicatorToggle.Size = UDim2.new(0.9, 0, 0, 30 * MobileAutoAim.UIScale)
+    indicatorToggle.Position = UDim2.new(0.05, 0, 0, 75 * MobileAutoAim.UIScale)
+    indicatorToggle.BackgroundColor3 = Color3.fromRGB(0, 120, 0)
+    indicatorToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    indicatorToggle.Text = "目标指示器: 开启"
+    indicatorToggle.Font = Enum.Font.SourceSansBold
+    indicatorToggle.TextSize = 16 * MobileAutoAim.UIScale
+    indicatorToggle.Parent = contentFrame
+
+    -- 新增：缩放按钮
+    local scaleButtons = Instance.new("Frame")
+    scaleButtons.Name = "ScaleButtons"
+    scaleButtons.Size = UDim2.new(0.9, 0, 0, 20 * MobileAutoAim.UIScale)
+    scaleButtons.Position = UDim2.new(0.05, 0, 0, 110 * MobileAutoAim.UIScale)
+    scaleButtons.BackgroundTransparency = 1
+    scaleButtons.Parent = contentFrame
+
+    local scaleDownButton = Instance.new("TextButton")
+    scaleDownButton.Name = "ScaleDown"
+    scaleDownButton.Size = UDim2.new(0, 20 * MobileAutoAim.UIScale, 1, 0)
+    scaleDownButton.Position = UDim2.new(0, 0, 0, 0)
+    scaleDownButton.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
+    scaleDownButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    scaleDownButton.Text = "-"
+    scaleDownButton.Font = Enum.Font.SourceSansBold
+    scaleDownButton.TextSize = 16 * MobileAutoAim.UIScale
+    scaleDownButton.Parent = scaleButtons
+
+    local scaleUpButton = Instance.new("TextButton")
+    scaleUpButton.Name = "ScaleUp"
+    scaleUpButton.Size = UDim2.new(0, 20 * MobileAutoAim.UIScale, 1, 0)
+    scaleUpButton.Position = UDim2.new(0, 25 * MobileAutoAim.UIScale, 0, 0)
+    scaleUpButton.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
+    scaleUpButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    scaleUpButton.Text = "+"
+    scaleUpButton.Font = Enum.Font.SourceSansBold
+    scaleUpButton.TextSize = 16 * MobileAutoAim.UIScale
+    scaleUpButton.Parent = scaleButtons
+
+    -- 目标信息面板
+    local targetInfoFrame = Instance.new("Frame")
+    targetInfoFrame.Name = "TargetInfoFrame"
+    targetInfoFrame.Size = UDim2.new(0, 150 * MobileAutoAim.UIScale, 0, 60 * MobileAutoAim.UIScale)
+    targetInfoFrame.Position = UDim2.new(0.5, -75 * MobileAutoAim.UIScale, 0.1, 0)
+    targetInfoFrame.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    targetInfoFrame.BackgroundTransparency = 0.5
+    targetInfoFrame.BorderSizePixel = 0
+    targetInfoFrame.Visible = false
+    targetInfoFrame.Active = true
+    targetInfoFrame.Selectable = true
+    targetInfoFrame.Parent = screenGui
+
+    local targetNameLabel = Instance.new("TextLabel")
+    targetNameLabel.Name = "TargetName"
+    targetNameLabel.Size = UDim2.new(1, 0, 0, 20 * MobileAutoAim.UIScale)
+    targetNameLabel.Position = UDim2.new(0, 0, 0, 5 * MobileAutoAim.UIScale)
+    targetNameLabel.BackgroundTransparency = 1
+    targetNameLabel.Text = "目标: 无"
+    targetNameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    targetNameLabel.Font = Enum.Font.SourceSansBold
+    targetNameLabel.TextSize = 16 * MobileAutoAim.UIScale
+    targetNameLabel.Parent = targetInfoFrame
+
+    local targetDistanceLabel = Instance.new("TextLabel")
+    targetDistanceLabel.Name = "TargetDistance"
+    targetDistanceLabel.Size = UDim2.new(1, 0, 0, 20 * MobileAutoAim.UIScale)
+    targetDistanceLabel.Position = UDim2.new(0, 0, 0, 30 * MobileAutoAim.UIScale)
+    targetDistanceLabel.BackgroundTransparency = 1
+    targetDistanceLabel.Text = "距离: -"
+    targetDistanceLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    targetDistanceLabel.Font = Enum.Font.SourceSans
+    targetDistanceLabel.TextSize = 14 * MobileAutoAim.UIScale
+    targetDistanceLabel.Parent = targetInfoFrame
+
+    -- 目标指示器
+    local targetIndicator = Instance.new("Frame")
+    targetIndicator.Name = "TargetIndicator"
+    targetIndicator.Size = UDim2.new(0, 30 * MobileAutoAim.UIScale, 0, 30 * MobileAutoAim.UIScale)
+    targetIndicator.AnchorPoint = Vector2.new(0.5, 0.5)
+    targetIndicator.Position = UDim2.new(0.5, 0, 0.5, 0)
+    targetIndicator.BackgroundTransparency = 1
+    targetIndicator.Visible = false
+    targetIndicator.Parent = screenGui
+
+    local indicatorOuter = Instance.new("ImageLabel")
+    indicatorOuter.Name = "Outer"
+    indicatorOuter.Size = UDim2.new(1, 0, 1, 0)
+    indicatorOuter.Image = "rbxassetid://3570693627"
+    indicatorOuter.ImageColor3 = Color3.fromRGB(255, 0, 0)
+    indicatorOuter.BackgroundTransparency = 1
+    indicatorOuter.Parent = targetIndicator
+
+    local indicatorInner = Instance.new("ImageLabel")
+    indicatorInner.Name = "Inner"
+    indicatorInner.Size = UDim2.new(0.6, 0, 0.6, 0)
+    indicatorInner.AnchorPoint = Vector2.new(0.5, 0.5)
+    indicatorInner.Position = UDim2.new(0.5, 0, 0.5, 0)
+    indicatorInner.Image = "rbxassetid://3570693627"
+    indicatorInner.ImageColor3 = Color3.fromRGB(255, 255, 255)
+    indicatorInner.BackgroundTransparency = 1
+    indicatorInner.Parent = targetIndicator
+
+    -- 按钮点击事件
+    toggleButton.MouseButton1Click:Connect(function()
+        MobileAutoAim.Enabled = not MobileAutoAim.Enabled
+        toggleButton.Text = "自动瞄准: " .. (MobileAutoAim.Enabled and "开启" or "关闭")
+        toggleButton.BackgroundColor3 = MobileAutoAim.Enabled and Color3.fromRGB(0, 120, 0) or Color3.fromRGB(120, 0, 0)
+        
+        if not MobileAutoAim.Enabled then
+            MobileAutoAim.LockedTarget = nil
+            targetInfoFrame.Visible = false
+            targetIndicator.Visible = false
+        end
+    end)
+
+    raiseToggle.MouseButton1Click:Connect(function()
+        MobileAutoAim.AutoAimWhenRaised = not MobileAutoAim.AutoAimWhenRaised
+        raiseToggle.Text = "抬枪瞄准: " .. (MobileAutoAim.AutoAimWhenRaised and "开启" or "关闭")
+        raiseToggle.BackgroundColor3 = MobileAutoAim.AutoAimWhenRaised and Color3.fromRGB(0, 120, 0) or Color3.fromRGB(120, 0, 0)
+    end)
+
+    indicatorToggle.MouseButton1Click:Connect(function()
+        MobileAutoAim.ShowTargetIndicator = not MobileAutoAim.ShowTargetIndicator
+        indicatorToggle.Text = "目标指示器: " .. (MobileAutoAim.ShowTargetIndicator and "开启" or "关闭")
+        indicatorToggle.BackgroundColor3 = MobileAutoAim.ShowTargetIndicator and Color3.fromRGB(0, 120, 0) or Color3.fromRGB(120, 0, 0)
+        
+        if not MobileAutoAim.ShowTargetIndicator then
+            targetIndicator.Visible = false
+        end
+    end)
+
+    -- 新增：最小化/展开按钮事件
+    minimizeButton.MouseButton1Click:Connect(function()
+        MobileAutoAim.UIMinimized = not MobileAutoAim.UIMinimized
+        minimizeButton.Text = MobileAutoAim.UIMinimized and "+" or "-"
+        contentFrame.Visible = not MobileAutoAim.UIMinimized
+        
+        -- 调整主框架大小
+        if MobileAutoAim.UIMinimized then
+            mainFrame.Size = UDim2.new(0, 200 * MobileAutoAim.UIScale, 0, 30 * MobileAutoAim.UIScale)
+        else
+            mainFrame.Size = UDim2.new(0, 200 * MobileAutoAim.UIScale, 0, 180 * MobileAutoAim.UIScale)
+        end
+    end)
+
+    -- 新增：缩放按钮事件
+    scaleDownButton.MouseButton1Click:Connect(function()
+        if MobileAutoAim.UIScale > 0.7 then
+            MobileAutoAim.UIScale = MobileAutoAim.UIScale - 0.1
+            updateUIScale()
+        end
+    end)
+
+    scaleUpButton.MouseButton1Click:Connect(function()
+        if MobileAutoAim.UIScale < 1.5 then
+            MobileAutoAim.UIScale = MobileAutoAim.UIScale + 0.1
+            updateUIScale()
+        end
+    end)
+
+    -- 新增：更新UI缩放
+    local function updateUIScale()
+        -- 保存当前位置
+        local currentPosition = mainFrame.Position
+        
+        -- 更新主框架
+        if MobileAutoAim.UIMinimized then
+            mainFrame.Size = UDim2.new(0, 200 * MobileAutoAim.UIScale, 0, 30 * MobileAutoAim.UIScale)
+        else
+            mainFrame.Size = UDim2.new(0, 200 * MobileAutoAim.UIScale, 0, 180 * MobileAutoAim.UIScale)
+        end
+        
+        -- 更新标题栏
+        titleBar.Size = UDim2.new(1, 0, 0, 30 * MobileAutoAim.UIScale)
+        
+        -- 更新最小化按钮
+        minimizeButton.Size = UDim2.new(0, 30 * MobileAutoAim.UIScale, 0, 30 * MobileAutoAim.UIScale)
+        minimizeButton.TextSize = 20 * MobileAutoAim.UIScale
+        
+        -- 更新内容区域
+        contentFrame.Size = UDim2.new(1, 0, 1, -30 * MobileAutoAim.UIScale)
+        contentFrame.Position = UDim2.new(0, 0, 0, 30 * MobileAutoAim.UIScale)
+        
+        -- 更新按钮
+        toggleButton.Size = UDim2.new(0.9, 0, 0, 30 * MobileAutoAim.UIScale)
+        toggleButton.Position = UDim2.new(0.05, 0, 0, 5 * MobileAutoAim.UIScale)
+        toggleButton.TextSize = 16 * MobileAutoAim.UIScale
+        
+        raiseToggle.Size = UDim2.new(0.9, 0, 0, 30 * MobileAutoAim.UIScale)
+        raiseToggle.Position = UDim2.new(0.05, 0, 0, 40 * MobileAutoAim.UIScale)
+        raiseToggle.TextSize = 16 * MobileAutoAim.UIScale
+        
+        indicatorToggle.Size = UDim2.new(0.9, 0, 0, 30 * MobileAutoAim.UIScale)
+        indicatorToggle.Position = UDim2.new(0.05, 0, 0, 75 * MobileAutoAim.UIScale)
+        indicatorToggle.TextSize = 16 * MobileAutoAim.UIScale
+        
+        -- 更新缩放按钮
+        scaleButtons.Size = UDim2.new(0.9, 0, 0, 20 * MobileAutoAim.UIScale)
+        scaleButtons.Position = UDim2.new(0.05, 0, 0, 110 * MobileAutoAim.UIScale)
+        
+        scaleDownButton.Size = UDim2.new(0, 20 * MobileAutoAim.UIScale, 1, 0)
+        scaleDownButton.TextSize = 16 * MobileAutoAim.UIScale
+        
+        scaleUpButton.Size = UDim2.new(0, 20 * MobileAutoAim.UIScale, 1, 0)
+        scaleUpButton.Position = UDim2.new(0, 25 * MobileAutoAim.UIScale, 0, 0)
+        scaleUpButton.TextSize = 16 * MobileAutoAim.UIScale
+        
+        -- 更新目标信息面板
+        targetInfoFrame.Size = UDim2.new(0, 150 * MobileAutoAim.UIScale, 0, 60 * MobileAutoAim.UIScale)
+        targetInfoFrame.Position = UDim2.new(0.5, -75 * MobileAutoAim.UIScale, 0.1, 0)
+        
+        targetNameLabel.Size = UDim2.new(1, 0, 0, 20 * MobileAutoAim.UIScale)
+        targetNameLabel.Position = UDim2.new(0, 0, 0, 5 * MobileAutoAim.UIScale)
+        targetNameLabel.TextSize = 16 * MobileAutoAim.UIScale
+        
+        targetDistanceLabel.Size = UDim2.new(1, 0, 0, 20 * MobileAutoAim.UIScale)
+        targetDistanceLabel.Position = UDim2.new(0, 0, 0, 30 * MobileAutoAim.UIScale)
+        targetDistanceLabel.TextSize = 14 * MobileAutoAim.UIScale
+        
+        -- 更新目标指示器
+        targetIndicator.Size = UDim2.new(0, 30 * MobileAutoAim.UIScale, 0, 30 * MobileAutoAim.UIScale)
+        
+        -- 恢复位置
+        mainFrame.Position = currentPosition
+    end
+
+    return screenGui, targetInfoFrame, targetIndicator
+end
+
+-- 主功能实现
+local function initializeMobileAutoAim()
+    local gui, targetInfoFrame, targetIndicator = createMobileGUI()
+    local cameraLockConnection
+    local cleanupConnections = {}
+    
+    -- 初始化变量
+    local targetCache = {}
+    local transparentParts = {}
+    local lastScanTime = 0
+    local lastTransparentUpdate = 0
+    
+    -- 常量定义
+    local MAX_VIEW_ANGLE = 90
+    local COS_MAX_ANGLE = math.cos(math.rad(MAX_VIEW_ANGLE / 2))
+    
+    local workspace = workspace
+    local currentCamera = workspace.CurrentCamera
+    local localPlayer = game:GetService("Players").LocalPlayer
+    local char = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+    
+    -- 更新目标UI信息
+    local function updateTargetUI(target, distance)
+        if not target then
+            targetInfoFrame.Visible = false
+            targetIndicator.Visible = false
+            MobileAutoAim.CurrentTarget = nil
+            return
+        end
+        
+        -- 更新目标信息面板
+        targetInfoFrame.Visible = true
+        targetInfoFrame.TargetName.Text = "目标: " .. (target.type == "Boss" and "Boss" or "炸药桶")
+        targetInfoFrame.TargetDistance.Text = "距离: " .. math.floor(distance) .. "m"
+        
+        -- 更新目标指示器
+        if MobileAutoAim.ShowTargetIndicator then
+            targetIndicator.Visible = true
+            
+            -- 将目标位置转换为屏幕空间
+            local targetPos = target.rootPart.Position
+            local screenPos, onScreen = currentCamera:WorldToViewportPoint(targetPos)
+            
+            if onScreen then
+                targetIndicator.Position = UDim2.new(0, screenPos.X, 0, screenPos.Y)
+                
+                -- 根据距离调整指示器大小和颜色
+                local scale = math.clamp(1 - (distance / MobileAutoAim.MaxDistance), 0.5, 1)
+                targetIndicator.Outer.Size = UDim2.new(0, 30 * MobileAutoAim.UIScale * scale, 0, 30 * MobileAutoAim.UIScale * scale)
+                
+                -- 根据目标类型改变颜色
+                local color = target.type == "Boss" and Color3.fromRGB(255, 165, 0) or Color3.fromRGB(255, 0, 0)
+                targetIndicator.Outer.ImageColor3 = color
+            else
+                targetIndicator.Visible = false
+            end
+        end
+        
+        MobileAutoAim.CurrentTarget = {
+            type = target.type,
+            distance = distance,
+            position = target.rootPart.Position
+        }
+    end
+    
+    -- 检测枪械抬起状态
+    local function checkGunRaisedState()
+        if not char then return false end
+        
+        local humanoid = char:FindFirstChildOfClass("Humanoid")
+        if not humanoid then return false end
+        
+        -- 检查是否处于瞄准状态
+        local tool = nil
+        for _, child in ipairs(char:GetChildren()) do
+            if child:IsA("Tool") and child:GetAttribute("IsGun") == true then
+                tool = child
+                break
+            end
+        end
+        
+        if not tool then return false end
+        
+        -- 检查枪械动画状态
+        if tool:GetAttribute("Raised") then
+            return true
+        end
+        
+        local animator = humanoid:FindFirstChildOfClass("Animator")
+        if animator then
+            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                if track.Name:lower():find("aim") or track.Name:lower():find("raise") then
+                    return true
+                end
+            end
+        end
+        
+        return false
+    end
+    
+    -- 连接角色变化
+    localPlayer.CharacterAdded:Connect(function(newChar)
+        char = newChar
+        task.wait(1) -- 等待角色完全加载
+        
+        -- 监听枪械装备事件
+        if char then
+            char.ChildAdded:Connect(function(child)
+                if child:IsA("Tool") and child:GetAttribute("IsGun") == true then
+                    child:GetAttributeChangedSignal("Raised"):Connect(function()
+                        MobileAutoAim.IsGunRaised = checkGunRaisedState()
+                    end)
+                end
+            end)
+        end
+    end)
+    
+    -- 更新目标缓存
+    local function updateTargetCache()
+        table.clear(targetCache)
+        
+        -- 查找炸药桶
+        local zombiesFolder = workspace:FindFirstChild("Zombies")
+        if zombiesFolder then
+            for _, agent in ipairs(zombiesFolder:GetChildren()) do
+                if agent:IsA("Model") and agent.Name == "Agent" and agent:GetAttribute("Type") == "Barrel" then
+                    local rootPart = agent:FindFirstChild("HumanoidRootPart") or agent:FindFirstChild("Torso") or agent.PrimaryPart
+                    if rootPart then
+                        table.insert(targetCache, {
+                            model = agent,
+                            rootPart = rootPart,
+                            type = "Barrel"
+                        })
+                    end
+                end
+            end
+        end
+        
+        -- 查找Boss
+        local sleepyHollow = workspace:FindFirstChild("Sleepy Hollow")
+        if sleepyHollow then
+            local headlessHorseman = sleepyHollow:FindFirstChild("Modes") and sleepyHollow.Modes:FindFirstChild("Boss") and 
+                                    sleepyHollow.Modes.Boss:FindFirstChild("HeadlessHorsemanBoss") and 
+                                    sleepyHollow.Modes.Boss.HeadlessHorsemanBoss:FindFirstChild("HeadlessHorseman")
+            
+            if headlessHorseman then
+                local torso = headlessHorseman:FindFirstChild("Clothing") and headlessHorseman.Clothing:FindFirstChild("Torso")
+                if torso then
+                    for _, part in ipairs(torso:GetChildren()) do
+                        if part:IsA("MeshPart") then
+                            table.insert(targetCache, {
+                                model = part,
+                                rootPart = part,
+                                type = "Boss",
+                                name = part.Name
+                            })
+                        end
+                    end
+                end
+            end
+        end
+        
+        lastScanTime = tick()
+    end
+    
+    -- 更新透明部件缓存
+    local function updateTransparentPartsCache()
+        table.clear(transparentParts)
+        for _, part in ipairs(workspace:GetDescendants()) do
+            if part:IsA("BasePart") and part.Transparency == 1 then
+                table.insert(transparentParts, part)
+            end
+        end
+        lastTransparentUpdate = tick()
+    end
+    
+    -- 检查目标是否可见
+    local function isTargetVisible(targetPart, cameraCFrame)
+        if not char or not targetPart or not currentCamera then return false end
+        
+        local rayOrigin = cameraCFrame.Position
+        local targetPosition = targetPart.Position
+        local rayDirection = (targetPosition - rayOrigin)
+        local rayDistance = rayDirection.Magnitude
+        
+        -- 检查视角范围
+        local cameraLookVector = cameraCFrame.LookVector
+        local toTarget = (targetPosition - rayOrigin).Unit
+        if cameraLookVector:Dot(toTarget) <= COS_MAX_ANGLE then
+            return false
+        end
+        
+        -- 构建忽略列表
+        local ignoreList = {char, currentCamera}
+        
+        -- 忽略其他玩家
+        for _, player in ipairs(game:GetService("Players"):GetPlayers()) do
+            if player ~= localPlayer and player.Character then
+                table.insert(ignoreList, player.Character)
+            end
+        end
+        
+        -- 忽略非目标僵尸
+        local zombiesFolder = workspace:FindFirstChild("Zombies")
+        if zombiesFolder then
+            for _, agent in ipairs(zombiesFolder:GetChildren()) do
+                if agent:IsA("Model") and agent.Name == "Agent" and agent:GetAttribute("Type") ~= "Barrel" then
+                    table.insert(ignoreList, agent)
+                end
+            end
+        end
+        
+        -- 忽略透明部件
+        for _, part in ipairs(transparentParts) do
+            if part and part.Parent then
+                table.insert(ignoreList, part)
+            end
+        end
+        
+        -- 射线检测
+        local raycastParams = RaycastParams.new()
+        raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+        raycastParams.FilterDescendantsInstances = ignoreList
+        raycastParams.IgnoreWater = true
+        
+        local rayResult = workspace:Raycast(rayOrigin, rayDirection, raycastParams)
+        
+        if not rayResult then
+            return true
+        else
+            return rayResult.Instance:IsDescendantOf(targetPart.Parent)
+        end
+    end
+    
+    -- 检查锁定目标是否仍然有效
+    local function isLockedTargetValid()
+        if not MobileAutoAim.LockedTarget then return false end
+        
+        -- 检查目标是否存在
+        if not MobileAutoAim.LockedTarget.model or not MobileAutoAim.LockedTarget.model.Parent then
+            return false
+        end
+        
+        -- 检查目标是否在范围内
+        local humanoidRootPart = char:FindFirstChild("HumanoidRootPart")
+        if not humanoidRootPart then return false end
+        
+        local distance = (humanoidRootPart.Position - MobileAutoAim.LockedTarget.rootPart.Position).Magnitude
+        if distance > MobileAutoAim.MaxDistance then
+            return false
+        end
+        
+        -- 检查目标是否可见
+        return isTargetVisible(MobileAutoAim.LockedTarget.rootPart, currentCamera.CFrame)
+    end
+    
+    -- 查找最近可见目标
+    local function findNearestVisibleTarget(cameraCFrame)
+        local currentTime = tick()
+        
+        -- 定期更新缓存
+        if currentTime - lastScanTime > 2 then
+            updateTargetCache()
+        end
+        
+        if currentTime - lastTransparentUpdate > 5 then
+            updateTransparentPartsCache()
+        end
+        
+        if #targetCache == 0 or not char then
+            return nil, math.huge
+        end
+        
+        local humanoidRootPart = char:FindFirstChild("HumanoidRootPart")
+        if not humanoidRootPart then
+            return nil, math.huge
+        end
+        
+        local playerPos = humanoidRootPart.Position
+        local nearestTarget, minDistance = nil, math.huge
+        
+        for _, target in ipairs(targetCache) do
+            if target.model and target.model.Parent and target.rootPart and target.rootPart.Parent then
+                if isTargetVisible(target.rootPart, cameraCFrame) then
+                    local distance = (playerPos - target.rootPart.Position).Magnitude
+                    
+                    if distance < minDistance and distance <= MobileAutoAim.MaxDistance then
+                        minDistance = distance
+                        nearestTarget = target
+                    end
+                end
+            end
+        end
+        
+        return nearestTarget, minDistance
+    end
+    
+    -- 主循环
+    cameraLockConnection = game:GetService("RunService").Heartbeat:Connect(function()
+        -- 更新枪械抬起状态
+        MobileAutoAim.IsGunRaised = checkGunRaisedState()
+        
+        -- 决定是否激活自动瞄准
+        local shouldAim = MobileAutoAim.Enabled and (not MobileAutoAim.AutoAimWhenRaised or MobileAutoAim.IsGunRaised)
+        
+        if not shouldAim or not char or not char.Parent or not currentCamera then
+            MobileAutoAim.LockedTarget = nil -- 不瞄准时清除锁定
+            updateTargetUI(nil, 0)
+            return
+        end
+        
+        local cameraCFrame = currentCamera.CFrame
+        
+        -- 检查当前锁定目标是否仍然有效
+        if MobileAutoAim.LockedTarget and not isLockedTargetValid() then
+            MobileAutoAim.LockedTarget = nil -- 目标无效时清除锁定
+        end
+        
+        -- 如果没有锁定目标或冷却时间结束，寻找新目标
+        if not MobileAutoAim.LockedTarget or MobileAutoAim.LockCooldown <= 0 then
+            local nearestTarget, distance = findNearestVisibleTarget(cameraCFrame)
+            
+            -- 如果找到目标且在锁定距离内，强制锁定
+            if nearestTarget and distance <= MobileAutoAim.LockOnDistance then
+                MobileAutoAim.LockedTarget = nearestTarget
+                MobileAutoAim.LockCooldown = 1 -- 设置锁定冷却时间
+                updateTargetUI(nearestTarget, distance)
+            elseif nearestTarget then
+                updateTargetUI(nearestTarget, distance)
+            else
+                updateTargetUI(nil, 0)
+            end
+        else
+            -- 减少锁定冷却时间
+            MobileAutoAim.LockCooldown = MobileAutoAim.LockCooldown - (1/60)
+            
+            -- 更新锁定目标的UI
+            if MobileAutoAim.LockedTarget then
+                local humanoidRootPart = char:FindFirstChild("HumanoidRootPart")
+                if humanoidRootPart then
+                    local distance = (humanoidRootPart.Position - MobileAutoAim.LockedTarget.rootPart.Position).Magnitude
+                    updateTargetUI(MobileAutoAim.LockedTarget, distance)
+                end
+            end
+        end
+        
+        -- 如果有锁定目标，强制瞄准
+        if MobileAutoAim.LockedTarget and MobileAutoAim.LockedTarget.rootPart then
+            local targetPos = MobileAutoAim.LockedTarget.rootPart.Position
+            local cameraPos = cameraCFrame.Position
+            
+            -- 对锁定目标使用更强的预测
+            local predictedPos = targetPos + (MobileAutoAim.LockedTarget.rootPart.Velocity * MobileAutoAim.PredictionTime * 1.5)
+            
+            local lookCFrame = CFrame.lookAt(cameraPos, predictedPos)
+            currentCamera.CFrame = cameraCFrame:Lerp(lookCFrame, MobileAutoAim.AimSmoothness * 1.5) -- 锁定状态下更快的瞄准
+        else
+            -- 没有锁定目标时的常规瞄准
+            local nearestTarget, distance = findNearestVisibleTarget(cameraCFrame)
+            
+            if nearestTarget and nearestTarget.rootPart then
+                local targetPos = nearestTarget.rootPart.Position
+                local cameraPos = cameraCFrame.Position
+                
+                local predictedPos = targetPos
+                if nearestTarget.type == "Boss" then
+                    predictedPos = targetPos + (nearestTarget.rootPart.Velocity * MobileAutoAim.PredictionTime)
+                end
+                
+                local lookCFrame = CFrame.lookAt(cameraPos, predictedPos)
+                currentCamera.CFrame = cameraCFrame:Lerp(lookCFrame, MobileAutoAim.AimSmoothness)
+            end
+        end
+    end)
+    
+    -- 清理函数
+    local function cleanup()
+        if cameraLockConnection then
+            cameraLockConnection:Disconnect()
+        end
+        
+        for _, conn in ipairs(cleanupConnections) do
+            conn:Disconnect()
+        end
+        
+        if gui then
+            gui:Destroy()
+        end
+    end
+    
+    -- 返回清理函数
+    return cleanup
+end
+
+-- 初始化移动端自动瞄准
+local cleanupFunction = initializeMobileAutoAim()
+
+-- 游戏退出时清理
+game:GetService("Players").LocalPlayer.PlayerRemoving:Connect(function()
+    cleanupFunction()
+end)
